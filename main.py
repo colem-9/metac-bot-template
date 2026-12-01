@@ -121,7 +121,7 @@ class FallTemplateBot2026(ForecastBot):
     """
 
     _max_concurrent_questions = (
-        1  # Set this to whatever works for your search-provider/ai-model rate limits
+        3  # Set this to whatever works for your search-provider/ai-model rate limits
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 1
@@ -614,6 +614,8 @@ class FallTemplateBot2026(ForecastBot):
     # We keep a small attempts log, persisted between runs by the GitHub Actions cache,
     # and skip any question that has already been attempted MAX_ATTEMPTS_PER_QUESTION times.
     MAX_ATTEMPTS_PER_QUESTION = 2
+    # Don't start a question that closes sooner than this (a forecast takes a few minutes).
+    MIN_MINUTES_BEFORE_CLOSE = 12
     ATTEMPTS_FILE = ".bot_state/attempts.json"
 
     def _load_attempts(self) -> dict:
@@ -641,8 +643,25 @@ class FallTemplateBot2026(ForecastBot):
         if self.skip_previously_forecasted_questions:
             attempts = self._load_attempts()
             allowed = []
+            now = datetime.now(timezone.utc)
+
+            def closes_at(q):
+                t = q.close_time
+                if t is None:
+                    return datetime.max.replace(tzinfo=timezone.utc)
+                return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+            # Soonest-closing first: MiniBench questions can be open for only 1-2 hours.
+            questions = sorted(questions, key=closes_at)
             for q in questions:
                 if q.already_forecasted:
+                    continue
+                minutes_left = (closes_at(q) - now).total_seconds() / 60
+                if minutes_left < self.MIN_MINUTES_BEFORE_CLOSE:
+                    logger.warning(
+                        f"Skipping {q.page_url}: closes in {minutes_left:.0f} min, too little time "
+                        "to research and submit (would waste credits)."
+                    )
                     continue
                 key = str(q.id_of_question or q.page_url)
                 tries = attempts.get(key, 0)
