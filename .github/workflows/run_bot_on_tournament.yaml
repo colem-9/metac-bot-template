@@ -28,6 +28,14 @@ jobs:
           version: "0.13.1"
       - name: Install dependencies
         run: uv sync --locked
+      # Retry guard: bring back the log of which questions were already attempted
+      - name: Restore attempts log
+        uses: actions/cache/restore@v4
+        with:
+          path: .bot_state
+          key: bot-attempts-${{ github.run_id }}
+          restore-keys: |
+            bot-attempts-
       - name: Run bot
         run: |
           uv run python main.py
@@ -42,3 +50,10 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+      # Save the attempts log even if the run failed, so failures are counted
+      - name: Save attempts log
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .bot_state
+          key: bot-attempts-${{ github.run_id }}
