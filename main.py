@@ -137,6 +137,7 @@ class FallTemplateBot2026(ForecastBot):
     #   5. A countdown/timing brief so the model reasons about time left
     #   6. Smarter aggregation: geometric mean of odds, then cap at 3-97%
     #   7. Statistical simulation model for numeric questions about market/economic data series
+    #   8. Retry guard: a failing question is attempted at most twice, ever
 
     # Final binary forecasts are clamped to this range.
     BINARY_FLOOR = 0.03
@@ -606,6 +607,61 @@ class FallTemplateBot2026(ForecastBot):
                 ]
             )
         return aggregate
+
+    # ---------- retry guard: stop paying for the same failing question ----------
+    # A question that errors out is never marked "forecasted" on Metaculus, so the scheduled
+    # workflow would retry it (and pay for research + forecasts again) on every run.
+    # We keep a small attempts log, persisted between runs by the GitHub Actions cache,
+    # and skip any question that has already been attempted MAX_ATTEMPTS_PER_QUESTION times.
+    MAX_ATTEMPTS_PER_QUESTION = 2
+    ATTEMPTS_FILE = ".bot_state/attempts.json"
+
+    def _load_attempts(self) -> dict:
+        import json
+        import os
+
+        if not os.path.exists(self.ATTEMPTS_FILE):
+            return {}
+        try:
+            with open(self.ATTEMPTS_FILE) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _save_attempts(self, attempts: dict) -> None:
+        import json
+        import os
+
+        os.makedirs(os.path.dirname(self.ATTEMPTS_FILE), exist_ok=True)
+        with open(self.ATTEMPTS_FILE, "w") as f:
+            json.dump(attempts, f, indent=1, sort_keys=True)
+
+    async def forecast_questions(self, questions, return_exceptions: bool = False):
+        # Only guard scheduled tournament runs (test mode re-forecasts on purpose).
+        if self.skip_previously_forecasted_questions:
+            attempts = self._load_attempts()
+            allowed = []
+            for q in questions:
+                if q.already_forecasted:
+                    continue
+                key = str(q.id_of_question or q.page_url)
+                tries = attempts.get(key, 0)
+                if tries >= self.MAX_ATTEMPTS_PER_QUESTION:
+                    logger.warning(
+                        f"Skipping {q.page_url}: already attempted {tries} times without a "
+                        "successful forecast (retry guard)."
+                    )
+                    continue
+                attempts[key] = tries + 1
+                allowed.append(q)
+            # Save BEFORE forecasting, so even a crash mid-run counts as an attempt.
+            self._save_attempts(attempts)
+            logger.info(
+                f"Retry guard: forecasting {len(allowed)} of {len(questions)} questions "
+                f"({len(attempts)} questions in attempts log)."
+            )
+            questions = allowed
+        return await super().forecast_questions(questions, return_exceptions=return_exceptions)
 
     ######################### END OWL360 UPGRADES ##########################
 
