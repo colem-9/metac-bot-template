@@ -3,7 +3,7 @@ name: Forecast on new AI tournament questions
 on:
   workflow_dispatch:
   schedule:
-     - cron: "7 */2 * * *" # every 2 hours
+         - cron: "2,17,32,47 * * * *" # every 15 minutes
 
 # Add concurrency group to prevent parallel runs
 concurrency:
